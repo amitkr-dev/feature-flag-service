@@ -1,5 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Db } from '../db.js';
+import type { ApiKeyRateLimiter } from '../plugins/rate-limit.js';
+import { hashApiKey } from '../utils/crypto.js';
 import {
   apiKeyParamsSchema,
   createApiKeySchema,
@@ -27,7 +29,10 @@ function extractApiKeyFromRequest(req: FastifyRequest, bodyKey?: string): string
   return bodyKey?.trim() ?? '';
 }
 
-export async function apiKeyRoutes(app: FastifyInstance, opts: { db: Db }) {
+export async function apiKeyRoutes(
+  app: FastifyInstance,
+  opts: { db: Db; rateLimiter: ApiKeyRateLimiter },
+) {
   app.post(
     '/projects/:projectId/environments/:environmentId/api-keys',
     { preHandler: [app.authenticate] },
@@ -62,6 +67,8 @@ export async function apiKeyRoutes(app: FastifyInstance, opts: { db: Db }) {
   app.post('/api-keys/verify', async (req, reply) => {
     const body = verifyApiKeySchema.parse(req.body ?? {});
     const rawKey = extractApiKeyFromRequest(req, body.key);
+    const bucketKey = rawKey ? `verify:${hashApiKey(rawKey)}` : 'verify:missing';
+    opts.rateLimiter.consume(bucketKey, reply);
     const verified = await verifyApiKey(opts.db, rawKey, body.requiredScope);
     return reply.status(200).send({ valid: true, ...verified });
   });

@@ -25,6 +25,9 @@ export const forbidden = (message = 'You do not have permission to access this r
 export const conflict = (message: string, details: unknown = null) =>
   new AppError(409, 'CONFLICT', message, details);
 
+export const tooManyRequests = (message = 'Rate limit exceeded', details: unknown = null) =>
+  new AppError(429, 'RATE_LIMIT_EXCEEDED', message, details);
+
 export interface ErrorBody {
   error: { code: string; message: string; details: unknown };
 }

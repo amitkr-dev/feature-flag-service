@@ -168,15 +168,18 @@ async function resolveActiveApiKey(db: Db, rawKey: string) {
   return record;
 }
 
-async function markApiKeyUsed(
-  db: Db,
-  record: Awaited<ReturnType<typeof resolveActiveApiKey>>,
-): Promise<VerifiedApiKeyContext> {
-  await db.apiKey.update({
-    where: { id: record.id },
-    data: { lastUsedAt: new Date() },
-  });
+function touchApiKeyLastUsed(db: Db, apiKeyId: string): void {
+  void db.apiKey
+    .update({
+      where: { id: apiKeyId },
+      data: { lastUsedAt: new Date() },
+    })
+    .catch(() => undefined);
+}
 
+function buildVerifiedContext(
+  record: Awaited<ReturnType<typeof resolveActiveApiKey>>,
+): VerifiedApiKeyContext {
   return {
     apiKeyId: record.id,
     environmentId: record.environmentId,
@@ -197,7 +200,8 @@ export async function verifyApiKey(
     throw forbidden(`API key scope "${requiredScope}" is required`);
   }
 
-  return markApiKeyUsed(db, record);
+  touchApiKeyLastUsed(db, record.id);
+  return buildVerifiedContext(record);
 }
 
 /** Verify an API key for SDK endpoints, rejecting revoked keys (401) and admin-scoped keys (403). */
@@ -208,5 +212,6 @@ export async function verifySdkApiKey(db: Db, rawKey: string): Promise<VerifiedA
     throw forbidden('Admin API keys cannot be used for SDK requests');
   }
 
-  return markApiKeyUsed(db, record);
+  touchApiKeyLastUsed(db, record.id);
+  return buildVerifiedContext(record);
 }

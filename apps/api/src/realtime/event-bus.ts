@@ -6,8 +6,15 @@ export interface FlagConfigChangedEvent {
   version: number;
 }
 
+export interface EnvironmentLifecycleEvent {
+  environmentId: string;
+  projectId: string;
+}
+
 export interface RealtimeEventMap {
   'flag.changed': [FlagConfigChangedEvent];
+  'environment.created': [EnvironmentLifecycleEvent];
+  'environment.deleted': [EnvironmentLifecycleEvent];
 }
 
 export class TypedEventBus extends EventEmitter {

@@ -1,4 +1,5 @@
 import type { Db, DbClient } from '../db.js';
+import { eventBus as defaultEventBus, type TypedEventBus } from '../realtime/event-bus.js';
 import type {
   CreateEnvironmentInput,
   UpdateEnvironmentInput,
@@ -62,8 +63,9 @@ export async function createEnvironment(
   userId: string,
   projectId: string,
   input: CreateEnvironmentInput,
+  bus: TypedEventBus = defaultEventBus,
 ): Promise<EnvironmentDto> {
-  return db.$transaction(async (tx) => {
+  const created = await db.$transaction(async (tx) => {
     await assertProjectOwnership(tx, userId, projectId);
 
     const existing = await tx.environment.findUnique({
@@ -74,7 +76,7 @@ export async function createEnvironment(
       throw conflict(`Environment "${input.key}" already exists in this project`);
     }
 
-    const created = await tx.environment.create({
+    const env = await tx.environment.create({
       data: {
         projectId,
         key: input.key,
@@ -92,7 +94,7 @@ export async function createEnvironment(
       await tx.flagState.createMany({
         data: activeFlags.map((flag) => ({
           flagId: flag.id,
-          environmentId: created.id,
+          environmentId: env.id,
           enabled: false,
           rolloutPercentage: 0,
           version: 1,
@@ -104,13 +106,16 @@ export async function createEnvironment(
       actor: userId,
       action: 'environment.created',
       entityType: 'environment',
-      entityId: created.id,
+      entityId: env.id,
       projectId,
-      after: { id: created.id, projectId: created.projectId, key: created.key, name: created.name },
+      after: { id: env.id, projectId: env.projectId, key: env.key, name: env.name },
     });
 
-    return created;
+    return env;
   });
+
+  bus.emit('environment.created', { environmentId: created.id, projectId });
+  return created;
 }
 
 export async function listEnvironments(
@@ -175,6 +180,7 @@ export async function deleteEnvironment(
   userId: string,
   projectId: string,
   environmentId: string,
+  bus: TypedEventBus = defaultEventBus,
 ): Promise<void> {
   await db.$transaction(async (tx) => {
     const existing = await assertEnvironmentAccess(tx, userId, projectId, environmentId);
@@ -196,4 +202,6 @@ export async function deleteEnvironment(
       after: null,
     });
   });
+
+  bus.emit('environment.deleted', { environmentId, projectId });
 }
