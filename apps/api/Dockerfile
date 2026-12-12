@@ -1,0 +1,18 @@
+FROM node:20-slim AS build
+WORKDIR /repo
+RUN apt-get update -y && apt-get install -y openssl && rm -rf /var/lib/apt/lists/*
+COPY package.json package-lock.json* ./
+COPY apps/api/package.json apps/api/
+RUN npm install --workspace @ffs/api --include-workspace-root
+COPY apps/api apps/api
+RUN npm run prisma:generate -w @ffs/api && npm run build -w @ffs/api
+
+FROM node:20-slim
+WORKDIR /repo
+RUN apt-get update -y && apt-get install -y openssl && rm -rf /var/lib/apt/lists/*
+ENV NODE_ENV=production
+COPY --from=build /repo /repo
+WORKDIR /repo/apps/api
+EXPOSE 3000
+# Apply migrations, then start the server.
+CMD ["sh", "-c", "npx prisma migrate deploy && node dist/server.js"]

@@ -1,0 +1,53 @@
+import Fastify, { type FastifyInstance } from 'fastify';
+import type { Config } from './config/env.js';
+import type { Db } from './db.js';
+import { eventBus as defaultEventBus, type TypedEventBus } from './realtime/event-bus.js';
+import { authPlugin } from './plugins/auth.js';
+import { registerCors } from './plugins/cors.js';
+import { errorHandler, notFoundHandler } from './plugins/error-handler.js';
+import { apiKeyRoutes } from './routes/api-keys.routes.js';
+import { auditLogRoutes } from './routes/audit-logs.routes.js';
+import { authRoutes } from './routes/auth.routes.js';
+import { environmentRoutes } from './routes/environments.routes.js';
+import { flagRoutes } from './routes/flags.routes.js';
+import { healthRoutes } from './routes/health.routes.js';
+import { projectRoutes } from './routes/projects.routes.js';
+
+export interface AppDeps {
+  config: Config;
+  db: Db;
+  eventBus?: TypedEventBus;
+}
+
+export function buildApp({ config, db, eventBus = defaultEventBus }: AppDeps): FastifyInstance {
+  const app = Fastify({
+    logger: config.NODE_ENV === 'test' ? false : { level: config.LOG_LEVEL },
+  });
+
+  app.setErrorHandler(errorHandler);
+  app.setNotFoundHandler(notFoundHandler);
+
+  app.register(registerCors, config);
+  app.register(authPlugin, { config, db });
+
+  app.register(healthRoutes, { db });
+  app.register(authRoutes, {
+    prefix: '/api/v1/auth',
+    db,
+    allowRegistration: config.ALLOW_REGISTRATION,
+  });
+  app.register(projectRoutes, { prefix: '/api/v1/projects', db });
+  app.register(environmentRoutes, {
+    prefix: '/api/v1/projects/:projectId/environments',
+    db,
+  });
+  app.register(apiKeyRoutes, { prefix: '/api/v1', db });
+  app.register(flagRoutes, { prefix: '/api/v1', db, eventBus });
+  app.register(auditLogRoutes, { prefix: '/api/v1/audit-logs', db });
+
+  app.addHook('onClose', async () => {
+    await db.$disconnect();
+  });
+
+  return app;
+}
