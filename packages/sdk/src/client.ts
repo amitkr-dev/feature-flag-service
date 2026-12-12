@@ -5,10 +5,13 @@ import { openFlagStream, type FlagUpdatedPayload, type SseConnection } from './s
 import type {
   ChangeListener,
   ClientOptions,
+  ConnectionStatus,
   EvaluatedFlag,
   EvaluationUser,
   FeatureFlagClient,
   FlagChangeEvent,
+  FlagDetail,
+  StatusListener,
 } from './types.js';
 
 interface EvaluateAllResponse {
@@ -35,18 +38,40 @@ export function createClient(options: ClientOptions): FeatureFlagClient {
   const cache = new FlagCache();
   const storage = resolveStorage(options);
   const listeners = new Set<ChangeListener>();
+  const statusListeners = new Set<StatusListener>();
 
   let currentUser: EvaluationUser = options.user ? { ...options.user } : {};
   let closed = false;
+  let status: ConnectionStatus = 'connecting';
   let streamConn: SseConnection | null = null;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let consecutiveStreamFailures = 0;
 
+  function setStatus(next: ConnectionStatus): void {
+    if (status === next) return;
+    status = next;
+    for (const listener of [...statusListeners]) {
+      try {
+        listener(next);
+      } catch {
+        // Never let user status listeners break SDK behavior.
+      }
+    }
+  }
+
   const poller = new Poller(pollIntervalMs, async () => {
     if (closed) return;
     const ok = await refreshAll({ emitChanges: true });
-    if (ok && !closed && !streamConn && !reconnectTimer) {
-      connectStream();
+    if (closed) return;
+    if (ok) {
+      if (status !== 'live') {
+        setStatus('polling');
+      }
+      if (!streamConn && !reconnectTimer) {
+        connectStream();
+      }
+    } else if (status !== 'live') {
+      setStatus('offline');
     }
   });
 
@@ -163,9 +188,11 @@ export function createClient(options: ClientOptions): FeatureFlagClient {
 
     consecutiveStreamFailures += 1;
     if (consecutiveStreamFailures >= maxStreamFailuresBeforePoll) {
+      setStatus(cache.size() > 0 ? 'polling' : 'offline');
       poller.start();
       return;
     }
+    setStatus('connecting');
 
     const expDelay = Math.min(
       reconnectMaxMs,
@@ -194,6 +221,7 @@ export function createClient(options: ClientOptions): FeatureFlagClient {
         if (closed) return;
         consecutiveStreamFailures = 0;
         poller.stop();
+        setStatus('live');
       },
       onFlagUpdated: (payload) => {
         void handleFlagUpdated(payload);
@@ -216,7 +244,10 @@ export function createClient(options: ClientOptions): FeatureFlagClient {
     }
 
     if (closed) return;
-    await refreshAll({ emitChanges: false });
+    const initialOk = await refreshAll({ emitChanges: false });
+    if (!initialOk && !closed) {
+      setStatus('offline');
+    }
 
     if (!closed) {
       connectStream();
@@ -260,6 +291,53 @@ export function createClient(options: ClientOptions): FeatureFlagClient {
       }
     },
 
+    getFlagDetail<T = unknown>(flagKey: string, defaultValue?: T): FlagDetail<T> {
+      try {
+        const cached = cache.get(flagKey);
+        if (cached && cached.value !== undefined) {
+          return {
+            value: cached.value as T,
+            variant: cached.variant,
+            reason: cached.reason,
+            version: cached.version,
+          };
+        }
+        const configuredDefault = defaults[flagKey];
+        if (configuredDefault !== undefined) {
+          return {
+            value: configuredDefault as T,
+            variant: null,
+            reason: 'DEFAULT',
+            version: null,
+          };
+        }
+        return {
+          value: defaultValue as T,
+          variant: null,
+          reason: 'DEFAULT',
+          version: null,
+        };
+      } catch {
+        return {
+          value: defaultValue as T,
+          variant: null,
+          reason: 'DEFAULT',
+          version: null,
+        };
+      }
+    },
+
+    getStatus(): ConnectionStatus {
+      return status;
+    },
+
+    onStatusChange(listener: StatusListener): () => void {
+      statusListeners.add(listener);
+      return () => {
+        statusListeners.delete(listener);
+      };
+    },
+
     onChange(listener: ChangeListener): () => void {
       listeners.add(listener);
       return () => {
@@ -276,6 +354,7 @@ export function createClient(options: ClientOptions): FeatureFlagClient {
     close(): void {
       if (closed) return;
       closed = true;
+      setStatus('offline');
       if (reconnectTimer !== null) {
         clearTimeout(reconnectTimer);
         reconnectTimer = null;
@@ -284,6 +363,7 @@ export function createClient(options: ClientOptions): FeatureFlagClient {
       streamConn?.close();
       streamConn = null;
       listeners.clear();
+      statusListeners.clear();
     },
   };
 }

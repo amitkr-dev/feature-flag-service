@@ -217,6 +217,13 @@ describe('@ffs/sdk client', () => {
     expect(client.getVariant('hero-copy', { headline: 'Fallback' })).toEqual({
       headline: 'Save 20%',
     });
+    expect(client.getFlagDetail('hero-copy')).toEqual({
+      value: { headline: 'Save 20%' },
+      variant: 'promo',
+      reason: 'VARIANT',
+      version: 2,
+    });
+    await waitUntil(() => client.getStatus() === 'live');
 
     // Shut down server completely; cached synchronous reads still work and never throw.
     await server.close();

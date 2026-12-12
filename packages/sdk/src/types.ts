@@ -10,6 +10,17 @@ export interface EvaluatedFlag {
   version: number;
 }
 
+export interface FlagDetail<T = unknown> {
+  value: T;
+  variant: string | null;
+  reason: string;
+  version: number | null;
+}
+
+export type ConnectionStatus = 'connecting' | 'live' | 'polling' | 'offline';
+
+export type StatusListener = (status: ConnectionStatus) => void;
+
 export interface FlagChangeEvent {
   flagKey: string;
   value: unknown;
@@ -53,6 +64,9 @@ export interface FeatureFlagClient {
   ready(): Promise<void>;
   isEnabled(flagKey: string, defaultValue?: boolean): boolean;
   getVariant<T = unknown>(flagKey: string, defaultValue?: T): T;
+  getFlagDetail<T = unknown>(flagKey: string, defaultValue?: T): FlagDetail<T>;
+  getStatus(): ConnectionStatus;
+  onStatusChange(listener: StatusListener): () => void;
   onChange(listener: ChangeListener): () => void;
   setUser(user: EvaluationUser): Promise<void>;
   close(): void;

@@ -15,9 +15,10 @@
     "dev:api": "npm run dev --workspace=@ffs/api",
     "dev:dashboard": "npm run dev --workspace=@ffs/dashboard",
     "dev:demo": "npm run dev --workspace=@ffs/demo-app",
-    "build": "npm run build -w @ffs/shared && npm run build --workspaces --if-present",
-    "test": "npm run build -w @ffs/shared && npm run test --workspaces --if-present",
-    "typecheck": "npm run build -w @ffs/shared && npm run typecheck --workspaces --if-present",
+    "seed:demo": "npm run seed:demo --workspace=@ffs/api",
+    "build": "npm run build -w @ffs/shared && npm run build -w @ffs/sdk && npm run build --workspaces --if-present",
+    "test": "npm run build -w @ffs/shared && npm run build -w @ffs/sdk && npm run test --workspaces --if-present",
+    "typecheck": "npm run build -w @ffs/shared && npm run build -w @ffs/sdk && npm run typecheck --workspaces --if-present",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check ."

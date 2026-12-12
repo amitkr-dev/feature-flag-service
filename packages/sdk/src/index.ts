@@ -5,11 +5,14 @@ export { LocalStorageAdapter, NodeFileStorageAdapter, resolveStorage } from './s
 export type {
   ChangeListener,
   ClientOptions,
+  ConnectionStatus,
   EvaluatedFlag,
   EvaluationUser,
   EventSourceConstructor,
   EventSourceLike,
   FeatureFlagClient,
   FlagChangeEvent,
+  FlagDetail,
+  StatusListener,
   StorageAdapter,
 } from './types.js';
