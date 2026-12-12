@@ -1,9 +1,9 @@
 FROM node:20-alpine AS build
 WORKDIR /repo
-COPY package.json package-lock.json* ./
+COPY package.json package-lock.json* tsconfig.base.json ./
 COPY packages/shared/package.json packages/shared/
 COPY apps/dashboard/package.json apps/dashboard/
-RUN npm install --workspace @ffs/shared --workspace @ffs/dashboard --include-workspace-root
+RUN npm ci --workspace @ffs/shared --workspace @ffs/dashboard --include-workspace-root
 COPY packages/shared packages/shared
 COPY apps/dashboard apps/dashboard
 RUN npm run build -w @ffs/shared && npm run build -w @ffs/dashboard

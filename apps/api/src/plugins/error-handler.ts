@@ -2,6 +2,17 @@ import type { FastifyError, FastifyReply, FastifyRequest } from 'fastify';
 import { Prisma } from '@prisma/client';
 import { ZodError } from 'zod';
 import { AppError, errorBody } from '../utils/errors.js';
+import { redactSensitiveUrl } from '../utils/redact.js';
+
+const STATUS_ERROR_CODES: Record<number, string> = {
+  400: 'BAD_REQUEST',
+  401: 'UNAUTHORIZED',
+  403: 'FORBIDDEN',
+  404: 'NOT_FOUND',
+  409: 'CONFLICT',
+  413: 'PAYLOAD_TOO_LARGE',
+  429: 'RATE_LIMITED',
+};
 
 export function errorHandler(
   error: FastifyError | Error,
@@ -31,13 +42,20 @@ export function errorHandler(
     }
   }
 
-  // Fastify and @fastify/jwt errors carry a 4xx statusCode.
-  const statusCode = (error as FastifyError).statusCode;
+  // Fastify and plugin errors carry a 4xx statusCode (e.g. 401 JWT, 413 bodyLimit).
+  const fastifyError = error as FastifyError;
+  const statusCode = fastifyError.statusCode;
+  if (fastifyError.code === 'FST_ERR_CTP_BODY_TOO_LARGE' || statusCode === 413) {
+    return reply
+      .status(413)
+      .send(errorBody('PAYLOAD_TOO_LARGE', error.message || 'Request body is too large'));
+  }
   if (statusCode === 401) {
     return reply.status(401).send(errorBody('UNAUTHORIZED', error.message || 'Unauthorized'));
   }
   if (statusCode && statusCode >= 400 && statusCode < 500) {
-    return reply.status(statusCode).send(errorBody('BAD_REQUEST', error.message));
+    const code = STATUS_ERROR_CODES[statusCode] ?? 'BAD_REQUEST';
+    return reply.status(statusCode).send(errorBody(code, error.message || 'Request failed'));
   }
 
   // Unknown errors: log in full, never leak internals to the client.
@@ -46,5 +64,7 @@ export function errorHandler(
 }
 
 export function notFoundHandler(req: FastifyRequest, reply: FastifyReply) {
-  return reply.status(404).send(errorBody('NOT_FOUND', `Route ${req.method} ${req.url} not found`));
+  return reply
+    .status(404)
+    .send(errorBody('NOT_FOUND', `Route ${req.method} ${redactSensitiveUrl(req.url)} not found`));
 }

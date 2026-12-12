@@ -1,4 +1,8 @@
-import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
+import Fastify, {
+  type FastifyInstance,
+  type FastifyRequest,
+  type FastifyServerOptions,
+} from 'fastify';
 import { AnalyticsEventBuffer } from './analytics/event-buffer.js';
 import { RetentionJob } from './analytics/retention-job.js';
 import { ConfigCache } from './cache/config-cache.js';
@@ -7,6 +11,7 @@ import type { Db } from './db.js';
 import { authPlugin } from './plugins/auth.js';
 import { registerCors } from './plugins/cors.js';
 import { errorHandler, notFoundHandler } from './plugins/error-handler.js';
+import { registerHelmet } from './plugins/helmet.js';
 import { ApiKeyRateLimiter } from './plugins/rate-limit.js';
 import {
   eventBus as defaultEventBus,
@@ -25,6 +30,9 @@ import { projectRoutes } from './routes/projects.routes.js';
 import { sdkRoutes } from './routes/sdk.routes.js';
 import { statsRoutes } from './routes/stats.routes.js';
 import { streamRoutes } from './routes/stream.routes.js';
+import { redactSensitiveUrl } from './utils/redact.js';
+
+export { redactSensitiveUrl };
 
 export interface AppDeps {
   config: Config;
@@ -33,10 +41,36 @@ export interface AppDeps {
   sseRegistry?: SseRegistry;
   eventBuffer?: AnalyticsEventBuffer;
   retentionJob?: RetentionJob;
+  logger?: FastifyServerOptions['logger'];
 }
 
-export function redactSensitiveUrl(url: string): string {
-  return url.replace(/([?&]apiKey=)[^&]*/gi, '$1[REDACTED]');
+export function buildLoggerOptions(
+  config: Pick<Config, 'LOG_LEVEL'>,
+  stream?: NodeJS.WritableStream,
+): NonNullable<FastifyServerOptions['logger']> {
+  return {
+    level: config.LOG_LEVEL,
+    ...(stream ? { stream } : {}),
+    redact: {
+      paths: [
+        'req.headers["x-api-key"]',
+        'req.headers.authorization',
+        'headers["x-api-key"]',
+        'headers.authorization',
+      ],
+      censor: '[REDACTED]',
+    },
+    serializers: {
+      req(req: FastifyRequest) {
+        return {
+          method: req.method,
+          url: redactSensitiveUrl(req.url),
+          hostname: req.hostname,
+          remoteAddress: req.ip,
+        };
+      },
+    },
+  };
 }
 
 export function buildApp({
@@ -46,25 +80,24 @@ export function buildApp({
   sseRegistry: providedSseRegistry,
   eventBuffer: providedEventBuffer,
   retentionJob: providedRetentionJob,
+  logger,
 }: AppDeps): FastifyInstance {
   const app = Fastify({
+    bodyLimit: config.BODY_LIMIT_BYTES,
+    requestIdHeader: 'x-request-id',
+    requestIdLogLabel: 'reqId',
     logger:
-      config.NODE_ENV === 'test'
-        ? false
-        : {
-            level: config.LOG_LEVEL,
-            redact: ['req.headers["x-api-key"]', 'req.headers.authorization'],
-            serializers: {
-              req(req: FastifyRequest) {
-                return {
-                  method: req.method,
-                  url: redactSensitiveUrl(req.url),
-                  hostname: req.hostname,
-                  remoteAddress: req.ip,
-                };
-              },
-            },
-          },
+      logger !== undefined
+        ? logger
+        : config.NODE_ENV === 'test'
+          ? false
+          : buildLoggerOptions(config),
+  });
+
+  app.addHook('onSend', async (req, reply) => {
+    if (!reply.hasHeader('x-request-id')) {
+      reply.header('x-request-id', req.id);
+    }
   });
 
   const configCache = new ConfigCache(db, eventBus);
@@ -109,6 +142,7 @@ export function buildApp({
   app.setErrorHandler(errorHandler);
   app.setNotFoundHandler(notFoundHandler);
 
+  app.register(registerHelmet);
   app.register(registerCors, config);
   app.register(authPlugin, { config, db });
 

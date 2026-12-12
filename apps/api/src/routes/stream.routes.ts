@@ -51,6 +51,7 @@ export async function streamRoutes(
     const res = reply.raw;
     applyCorsHeaders(req, res, opts.config);
     res.statusCode = 200;
+    res.setHeader('X-Request-Id', req.id);
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');

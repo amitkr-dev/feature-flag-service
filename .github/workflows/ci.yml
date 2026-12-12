@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: ffs
+          POSTGRES_PASSWORD: ffs_password
+          POSTGRES_DB: ffs_test
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U ffs -d ffs_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql://ffs:ffs_password@localhost:5433/ffs_test
+      TEST_DATABASE_URL: postgresql://ffs:ffs_password@localhost:5433/ffs_test
+      JWT_SECRET: ci_test_jwt_secret_that_is_at_least_32_characters_long
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build shared packages
+        run: |
+          npm run build -w @ffs/shared
+          npm run build -w @ffs/sdk
+
+      - name: Generate Prisma client
+        run: npm run prisma:generate -w @ffs/api
+
+      - name: Apply database migrations
+        run: npm run prisma:deploy -w @ffs/api
+
+      - name: Check formatting
+        run: npm run format:check
+
+      - name: Lint workspaces
+        run: npm run lint
+
+      - name: Typecheck workspaces
+        run: npm run typecheck
+
+      - name: Run API tests
+        run: npm run test -w @ffs/api
+
+      - name: Run SDK tests
+        run: npm run test -w @ffs/sdk
+
+      - name: Run Dashboard tests
+        run: npm run test -w @ffs/dashboard
+
+      - name: Build API, Dashboard, and Demo App
+        run: |
+          npm run build -w @ffs/api
+          npm run build -w @ffs/dashboard
+          npm run build -w @ffs/demo-app

@@ -1,5 +1,6 @@
 import type { ServerResponse } from 'node:http';
 import cors from '@fastify/cors';
+import fp from 'fastify-plugin';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Config } from '../config/env.js';
 
@@ -13,12 +14,12 @@ function parseAllowedOrigins(corsOrigin: string): true | string[] {
     .filter(Boolean);
 }
 
-export async function registerCors(app: FastifyInstance, config: Config) {
+export const registerCors = fp(async function registerCors(app: FastifyInstance, config: Config) {
   await app.register(cors, {
     origin: parseAllowedOrigins(config.CORS_ORIGIN),
     credentials: true,
   });
-}
+});
 
 export function applyCorsHeaders(req: FastifyRequest, res: ServerResponse, config: Config): void {
   const allowed = parseAllowedOrigins(config.CORS_ORIGIN);
