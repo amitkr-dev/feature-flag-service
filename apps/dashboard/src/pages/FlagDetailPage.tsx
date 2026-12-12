@@ -1,6 +1,16 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { ArrowLeft, Archive, History, Layers, Save, Settings, Sliders } from 'lucide-react';
+import {
+  ArrowLeft,
+  Archive,
+  BarChart3,
+  History,
+  Layers,
+  Save,
+  Settings,
+  Sliders,
+} from 'lucide-react';
 import type { DashboardApiClient } from '../api/client';
+import { FlagStatsPanel } from '../components/charts/FlagStatsPanel';
 import { ConfirmDialog } from '../components/common/ConfirmDialog';
 import { EmptyState } from '../components/common/EmptyState';
 import { ErrorBanner, LoadingSpinner } from '../components/common/StatusFeedback';
@@ -20,7 +30,7 @@ import { useAsyncData } from '../hooks/useAsyncData';
 import type { ToastKind } from '../hooks/useToast';
 import type { EnvironmentSummary, FlagDto } from '../types/api';
 
-type DetailTab = 'settings' | 'targeting' | 'variants' | 'history';
+type DetailTab = 'settings' | 'targeting' | 'variants' | 'stats' | 'history';
 
 interface FlagDetailPageProps {
   api: DashboardApiClient;
@@ -203,6 +213,7 @@ export function FlagDetailPage({
   const tabs: Array<{ id: DetailTab; label: string; icon: typeof Settings }> = [
     { id: 'targeting', label: 'Targeting & Rollout', icon: Sliders },
     { id: 'variants', label: 'Variants', icon: Layers },
+    { id: 'stats', label: 'Stats', icon: BarChart3 },
     { id: 'settings', label: 'Settings', icon: Settings },
     { id: 'history', label: 'History', icon: History },
   ];
@@ -376,6 +387,8 @@ export function FlagDetailPage({
           )}
         </div>
       )}
+
+      {tab === 'stats' && <FlagStatsPanel api={api} flagId={flag.id} environment={environment} />}
 
       {tab === 'settings' && (
         <form

@@ -21,6 +21,10 @@ const envSchema = z.object({
   RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(100).default(60_000),
   SSE_HEARTBEAT_MS: z.coerce.number().int().min(10).default(20_000),
   MAX_SSE_CONNECTIONS_PER_KEY: z.coerce.number().int().min(1).default(50),
+  ANALYTICS_SAMPLE_RATE: z.coerce.number().min(0).max(1).default(1),
+  ANALYTICS_FLUSH_MS: z.coerce.number().int().min(10).default(5_000),
+  ANALYTICS_RETENTION_DAYS: z.coerce.number().int().min(1).default(30),
+  ANALYTICS_RETENTION_INTERVAL_MS: z.coerce.number().int().min(50).default(3_600_000),
 });
 
 export type Config = z.infer<typeof envSchema>;

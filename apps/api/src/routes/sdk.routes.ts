@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { AnalyticsEventBuffer } from '../analytics/event-buffer.js';
 import { toEvaluationFlagConfig, type ConfigCache } from '../cache/config-cache.js';
 import type { Db } from '../db.js';
 import { evaluate } from '../evaluation/index.js';
@@ -23,7 +24,12 @@ function readXApiKeyHeader(req: FastifyRequest): string {
 
 export async function sdkRoutes(
   app: FastifyInstance,
-  opts: { db: Db; configCache: ConfigCache; rateLimiter: ApiKeyRateLimiter },
+  opts: {
+    db: Db;
+    configCache: ConfigCache;
+    rateLimiter: ApiKeyRateLimiter;
+    eventBuffer: AnalyticsEventBuffer;
+  },
 ) {
   app.addHook('preHandler', async (req, reply) => {
     const rawKey = readXApiKeyHeader(req);
@@ -34,7 +40,8 @@ export async function sdkRoutes(
 
   app.post('/evaluate', async (req, reply) => {
     const body = evaluateRequestSchema.parse(req.body);
-    const envConfig = await opts.configCache.getEnvironmentConfig(req.sdkAuth!.environmentId);
+    const environmentId = req.sdkAuth!.environmentId;
+    const envConfig = await opts.configCache.getEnvironmentConfig(environmentId);
     const entry = envConfig.flagsByKey.get(body.flagKey);
     const fallback = body.defaultValue !== undefined ? body.defaultValue : null;
 
@@ -43,12 +50,21 @@ export async function sdkRoutes(
     }
 
     const result = evaluate(toEvaluationFlagConfig(entry), body.user, fallback);
+    opts.eventBuffer.enqueue({
+      flagId: entry.flagId,
+      environmentId,
+      rawUserKey: body.user?.key,
+      result: result.value,
+      variant: result.variant,
+      reason: result.reason,
+    });
     return reply.status(200).send(result);
   });
 
   app.post('/evaluate/all', async (req, reply) => {
     const body = evaluateAllRequestSchema.parse(req.body ?? {});
-    const envConfig = await opts.configCache.getEnvironmentConfig(req.sdkAuth!.environmentId);
+    const environmentId = req.sdkAuth!.environmentId;
+    const envConfig = await opts.configCache.getEnvironmentConfig(environmentId);
 
     const flags: Record<
       string,
@@ -63,6 +79,14 @@ export async function sdkRoutes(
         reason: result.reason,
         version: entry.state.version,
       };
+      opts.eventBuffer.enqueue({
+        flagId: entry.flagId,
+        environmentId,
+        rawUserKey: body.user?.key,
+        result: result.value,
+        variant: result.variant,
+        reason: result.reason,
+      });
     }
 
     return reply.status(200).send({ flags });

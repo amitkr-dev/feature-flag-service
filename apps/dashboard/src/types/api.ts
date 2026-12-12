@@ -111,3 +111,12 @@ export interface PaginationDto {
   total: number;
   totalPages: number;
 }
+
+export interface FlagStatsDto {
+  flagId: string;
+  environmentId: string | null;
+  totalEvaluations: number;
+  byReason: Array<{ reason: string; count: number }>;
+  byVariant: Array<{ variant: string; count: number }>;
+  byDay: Array<{ date: string; count: number }>;
+}

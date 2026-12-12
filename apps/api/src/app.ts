@@ -1,4 +1,6 @@
 import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
+import { AnalyticsEventBuffer } from './analytics/event-buffer.js';
+import { RetentionJob } from './analytics/retention-job.js';
 import { ConfigCache } from './cache/config-cache.js';
 import type { Config } from './config/env.js';
 import type { Db } from './db.js';
@@ -21,6 +23,7 @@ import { flagRoutes } from './routes/flags.routes.js';
 import { healthRoutes } from './routes/health.routes.js';
 import { projectRoutes } from './routes/projects.routes.js';
 import { sdkRoutes } from './routes/sdk.routes.js';
+import { statsRoutes } from './routes/stats.routes.js';
 import { streamRoutes } from './routes/stream.routes.js';
 
 export interface AppDeps {
@@ -28,6 +31,8 @@ export interface AppDeps {
   db: Db;
   eventBus?: TypedEventBus;
   sseRegistry?: SseRegistry;
+  eventBuffer?: AnalyticsEventBuffer;
+  retentionJob?: RetentionJob;
 }
 
 export function redactSensitiveUrl(url: string): string {
@@ -39,6 +44,8 @@ export function buildApp({
   db,
   eventBus = defaultEventBus,
   sseRegistry: providedSseRegistry,
+  eventBuffer: providedEventBuffer,
+  retentionJob: providedRetentionJob,
 }: AppDeps): FastifyInstance {
   const app = Fastify({
     logger:
@@ -71,6 +78,23 @@ export function buildApp({
       heartbeatMs: config.SSE_HEARTBEAT_MS,
       maxConnectionsPerKey: config.MAX_SSE_CONNECTIONS_PER_KEY,
     });
+  const eventBuffer =
+    providedEventBuffer ??
+    new AnalyticsEventBuffer(db, {
+      sampleRate: config.ANALYTICS_SAMPLE_RATE,
+      flushIntervalMs: config.ANALYTICS_FLUSH_MS,
+      onError: (err) => app.log.error({ err }, 'analytics flush failed'),
+    });
+  const retentionJob =
+    providedRetentionJob ??
+    new RetentionJob(db, {
+      intervalMs: config.ANALYTICS_RETENTION_INTERVAL_MS,
+      retentionDays: config.ANALYTICS_RETENTION_DAYS,
+      onError: (err) => app.log.error({ err }, 'retention cleanup failed'),
+    });
+
+  eventBuffer.start();
+  retentionJob.start();
 
   const onFlagChanged = ({ environmentId, flagKey, version }: FlagConfigChangedEvent) => {
     sseRegistry.broadcast(environmentId, 'flag-updated', { flagKey, version });
@@ -102,8 +126,9 @@ export function buildApp({
   });
   app.register(apiKeyRoutes, { prefix: '/api/v1', db, rateLimiter });
   app.register(flagRoutes, { prefix: '/api/v1', db, eventBus });
+  app.register(statsRoutes, { prefix: '/api/v1', db });
   app.register(auditLogRoutes, { prefix: '/api/v1/audit-logs', db });
-  app.register(sdkRoutes, { prefix: '/v1', db, configCache, rateLimiter });
+  app.register(sdkRoutes, { prefix: '/v1', db, configCache, rateLimiter, eventBuffer });
   app.register(streamRoutes, { prefix: '/v1', config, db, rateLimiter, sseRegistry });
 
   // Close SSE streams before Fastify waits for active HTTP connections to end.
@@ -115,6 +140,8 @@ export function buildApp({
     eventBus.off('flag.changed', onFlagChanged);
     eventBus.off('environment.deleted', onEnvironmentDeleted);
     sseRegistry.closeAll();
+    retentionJob.stop();
+    await eventBuffer.stop();
     configCache.dispose();
     await db.$disconnect();
   });

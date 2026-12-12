@@ -6,6 +6,7 @@ import type {
   EnvironmentSummary,
   FlagDto,
   FlagStateDto,
+  FlagStatsDto,
   FlagVariantDto,
   PaginationDto,
   ProjectSummary,
@@ -266,6 +267,15 @@ export function createApiClient(config: ApiClientConfig) {
       return request<{ auditLogs: AuditLogDto[]; pagination: PaginationDto }>(
         `/audit-logs${suffix}`,
       );
+    },
+
+    getFlagStats(flagId: string, params: { env?: string; from?: string; to?: string } = {}) {
+      const qs = new URLSearchParams();
+      if (params.env) qs.set('env', params.env);
+      if (params.from) qs.set('from', params.from);
+      if (params.to) qs.set('to', params.to);
+      const suffix = qs.toString() ? `?${qs.toString()}` : '';
+      return request<FlagStatsDto>(`/flags/${encodeURIComponent(flagId)}/stats${suffix}`);
     },
   };
 }

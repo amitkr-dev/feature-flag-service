@@ -8,6 +8,7 @@ import type {
 import type { TypedEventBus } from '../realtime/event-bus.js';
 
 export interface CachedFlagEntry {
+  flagId: string;
   key: string;
   type: 'boolean' | 'variant';
   archived: boolean;
@@ -154,6 +155,7 @@ export class ConfigCache {
 
     for (const row of states) {
       const entry: CachedFlagEntry = {
+        flagId: row.flag.id,
         key: row.flag.key,
         type: row.flag.type,
         archived: row.flag.archived,
