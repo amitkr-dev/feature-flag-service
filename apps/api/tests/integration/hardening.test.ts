@@ -195,4 +195,34 @@ describe('API hardening', () => {
     expect(createMany).toHaveBeenCalledTimes(1);
     expect(disconnect).toHaveBeenCalledTimes(1);
   });
+
+  it('serves Swagger UI at /docs and OpenAPI 3.0.3 spec matching real endpoints at /docs/json', async () => {
+    const { db } = createInMemoryDb();
+    app = buildApp({ config: makeConfig(), db });
+
+    const uiRes = await app.inject({ method: 'GET', url: '/docs' });
+    expect([200, 302]).toContain(uiRes.statusCode);
+    const docsPageRes = await app.inject({ method: 'GET', url: '/docs/' });
+    expect(docsPageRes.statusCode).toBe(200);
+    expect(docsPageRes.headers['content-type']).toContain('text/html');
+    expect(docsPageRes.body).toContain('Swagger');
+    expect(docsPageRes.headers['content-security-policy']).toContain("'unsafe-inline'");
+
+    const specRes = await app.inject({ method: 'GET', url: '/docs/json' });
+    expect(specRes.statusCode).toBe(200);
+    const spec = specRes.json() as {
+      openapi: string;
+      paths: Record<string, Record<string, { summary?: string }>>;
+      components?: { securitySchemes?: Record<string, unknown> };
+    };
+
+    expect(spec.openapi).toBe('3.0.3');
+    expect(spec.components?.securitySchemes).toHaveProperty('bearerAuth');
+    expect(spec.components?.securitySchemes).toHaveProperty('apiKeyAuth');
+    expect(spec.components?.securitySchemes).toHaveProperty('apiKeyQuery');
+    expect(spec.paths['/health']?.get?.summary).toBe('Health check');
+    expect(spec.paths['/api/v1/flags/{flagId}/stats']?.get?.summary).toContain('analytics');
+    expect(spec.paths['/v1/evaluate']?.post?.summary).toContain('Evaluate');
+    expect(spec.paths['/v1/stream']?.get?.summary).toContain('Server-Sent Events');
+  });
 });

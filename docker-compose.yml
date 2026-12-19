@@ -30,7 +30,7 @@ services:
       HOST: 0.0.0.0
       LOG_LEVEL: ${LOG_LEVEL:-info}
       DATABASE_URL: postgresql://${POSTGRES_USER:-ffs}:${POSTGRES_PASSWORD:-ffs_password}@db:5432/${POSTGRES_DB:-ffs}
-      JWT_SECRET: ${JWT_SECRET:-change_this_jwt_secret_in_production_32_chars}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set in .env - generate one with openssl rand -hex 32}
       JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-1h}
       ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-false}
       CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:5173,http://localhost:5174}

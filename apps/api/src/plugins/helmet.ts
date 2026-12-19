@@ -13,4 +13,14 @@ export const registerHelmet = fp(async function registerHelmet(app: FastifyInsta
       },
     },
   });
+
+  // Swagger UI serves inline scripts and styles under /docs.
+  app.addHook('onSend', async (req, reply) => {
+    if (req.url === '/docs' || req.url.startsWith('/docs/')) {
+      reply.header(
+        'Content-Security-Policy',
+        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'",
+      );
+    }
+  });
 });

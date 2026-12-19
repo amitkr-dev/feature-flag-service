@@ -29,13 +29,19 @@ export function useAuth() {
     setUser(null);
   }, []);
 
+  const configuredApiUrl = (
+    import.meta as { env?: Record<string, string | undefined> }
+  ).env?.VITE_API_URL?.trim();
+  const baseUrl = configuredApiUrl ? `${configuredApiUrl.replace(/\/+$/, '')}/api/v1` : '/api/v1';
+
   const api = useMemo(
     () =>
       createApiClient({
+        baseUrl,
         getToken: () => tokenRef.current,
         onUnauthorized: clearSession,
       }),
-    [clearSession],
+    [baseUrl, clearSession],
   );
 
   useEffect(() => {

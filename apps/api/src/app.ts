@@ -13,6 +13,7 @@ import { registerCors } from './plugins/cors.js';
 import { errorHandler, notFoundHandler } from './plugins/error-handler.js';
 import { registerHelmet } from './plugins/helmet.js';
 import { ApiKeyRateLimiter } from './plugins/rate-limit.js';
+import { registerSwagger } from './plugins/swagger.js';
 import {
   eventBus as defaultEventBus,
   type EnvironmentLifecycleEvent,
@@ -145,6 +146,7 @@ export function buildApp({
   app.register(registerHelmet);
   app.register(registerCors, config);
   app.register(authPlugin, { config, db });
+  app.register(registerSwagger);
 
   app.register(healthRoutes, { db });
   app.register(authRoutes, {
