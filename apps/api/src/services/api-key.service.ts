@@ -1,4 +1,5 @@
 import type { ApiKeyType } from '@prisma/client';
+import { apiKeyCache } from '../cache/api-key-cache.js';
 import type { Db } from '../db.js';
 import type { CreateApiKeyInput } from '../schemas/api-key.schema.js';
 import { generateApiKeyMaterial, hashApiKey } from '../utils/crypto.js';
@@ -103,7 +104,7 @@ export async function revokeApiKey(
   environmentId: string,
   keyId: string,
 ): Promise<SafeApiKeyDto> {
-  return db.$transaction(async (tx) => {
+  const result = await db.$transaction(async (tx) => {
     await assertEnvironmentAccess(tx, userId, projectId, environmentId);
 
     const existing = await tx.apiKey.findUnique({
@@ -137,6 +138,10 @@ export async function revokeApiKey(
 
     return revoked;
   });
+
+  // Make revocation take effect immediately instead of waiting for the cache TTL.
+  apiKeyCache.invalidateKey(keyId);
+  return result;
 }
 
 async function resolveActiveApiKey(db: Db, rawKey: string) {
@@ -169,6 +174,7 @@ async function resolveActiveApiKey(db: Db, rawKey: string) {
 }
 
 function touchApiKeyLastUsed(db: Db, apiKeyId: string): void {
+  if (!apiKeyCache.shouldTouch(apiKeyId)) return;
   void db.apiKey
     .update({
       where: { id: apiKeyId },
@@ -204,14 +210,27 @@ export async function verifyApiKey(
   return buildVerifiedContext(record);
 }
 
-/** Verify an API key for SDK endpoints, rejecting revoked keys (401) and admin-scoped keys (403). */
+/**
+ * Verify an API key for SDK endpoints, rejecting revoked keys (401) and admin-scoped keys (403).
+ * Successful lookups are served from an in-memory cache (see ApiKeyCache) so the hot path
+ * does not hit the database on every request.
+ */
 export async function verifySdkApiKey(db: Db, rawKey: string): Promise<VerifiedApiKeyContext> {
-  const record = await resolveActiveApiKey(db, rawKey);
+  const trimmed = rawKey.trim();
+  const keyHash = trimmed ? hashApiKey(trimmed) : null;
 
-  if (record.type === 'admin') {
+  let context = keyHash ? apiKeyCache.get(keyHash) : undefined;
+  if (!context) {
+    const epoch = apiKeyCache.epoch;
+    const record = await resolveActiveApiKey(db, rawKey);
+    context = buildVerifiedContext(record);
+    if (keyHash) apiKeyCache.set(keyHash, context, epoch);
+  }
+
+  if (context.type === 'admin') {
     throw forbidden('Admin API keys cannot be used for SDK requests');
   }
 
-  touchApiKeyLastUsed(db, record.id);
-  return buildVerifiedContext(record);
+  touchApiKeyLastUsed(db, context.apiKeyId);
+  return context;
 }

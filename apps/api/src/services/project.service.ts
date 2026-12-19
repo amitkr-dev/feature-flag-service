@@ -1,3 +1,4 @@
+import { apiKeyCache } from '../cache/api-key-cache.js';
 import type { Db, DbClient } from '../db.js';
 import type { CreateProjectInput, UpdateProjectInput } from '../schemas/project.schema.js';
 import { forbidden, notFound } from '../utils/errors.js';
@@ -154,4 +155,6 @@ export async function deleteProject(db: Db, userId: string, projectId: string): 
       after: null,
     });
   });
+
+  apiKeyCache.clear(); // deleted projects take their API keys with them
 }

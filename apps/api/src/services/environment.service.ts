@@ -1,3 +1,4 @@
+import { apiKeyCache } from '../cache/api-key-cache.js';
 import type { Db, DbClient } from '../db.js';
 import { eventBus as defaultEventBus, type TypedEventBus } from '../realtime/event-bus.js';
 import type {
@@ -203,5 +204,6 @@ export async function deleteEnvironment(
     });
   });
 
+  apiKeyCache.clear(); // deleted environments take their API keys with them
   bus.emit('environment.deleted', { environmentId, projectId });
 }
