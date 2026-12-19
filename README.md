@@ -1,8 +1,17 @@
 # Feature Flag Service
 
-[![CI](https://github.com/OWNER/REPO/actions/workflows/ci.yml/badge.svg)](https://github.com/OWNER/REPO/actions/workflows/ci.yml)
+[![CI](https://github.com/amitkr-dev/feature-flag-service/actions/workflows/ci.yml/badge.svg)](https://github.com/amitkr-dev/feature-flag-service/actions/workflows/ci.yml)
+
+![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
 
 A full-stack Feature Flag Service built as an npm workspaces monorepo with **TypeScript**, **Fastify**, **PostgreSQL**, **Prisma**, **React**, **Tailwind CSS**, **Server-Sent Events (SSE)**, and an isomorphic TypeScript **SDK** (`@ffs/sdk`).
+
+<!-- TODO after deploying: uncomment and fill in
+**Live demo:** [Dashboard](https://YOUR-DASHBOARD-URL) · [Demo app](https://YOUR-DEMO-URL) · [API docs](https://YOUR-API-URL/docs)
+Demo login: `demo@featureflags.local` / `DemoPassword123!` (note: free-tier hosting can take ~30 s to wake up)
+
+![Demo: toggling a flag in the dashboard updates the demo app live](docs/images/demo.gif)
+-->
 
 ## Features
 
@@ -10,7 +19,7 @@ A full-stack Feature Flag Service built as an npm workspaces monorepo with **Typ
 - **Boolean & Multi-Variant Flags:** Configure boolean flags (`defaultValue`) or weighted variant flags (`offVariantKey` fallback + percentage weights summing to 100).
 - **Deterministic Targeting & Percentage Rollout Engine:** Pure TypeScript evaluator with priority-ordered rules (9 operators), rule-level rollouts, and MurmurHash3 x86 32-bit bucketing.
 - **Scoped API Keys:** `admin`, `server`, and `client` scopes stored solely as SHA-256 hashes (raw key shown once on creation), with instant revocation and per-key rate limiting.
-- **Zero-DB-Hit Hot Path:** Lazy per-environment `ConfigCache` in API memory with deduplicated cold loads and event-driven cache refreshes.
+- **Low-DB Hot Path:** Flag configs are served from a lazy per-environment `ConfigCache` (deduplicated cold loads, event-driven refreshes), and verified SDK API keys from an in-memory `ApiKeyCache` (30 s TTL, invalidated immediately on revoke, `lastUsedAt` written at most once a minute). A warm evaluation request does not touch the database.
 - **Real-Time SSE Updates:** `/v1/stream` broadcasts environment-scoped `flag-updated` events (`{ flagKey, version }`), heartbeats (`: ping`), and `environment-deleted` notices.
 - **Isomorphic TypeScript SDK (`@ffs/sdk`):** Works in Node.js and browsers with synchronous reads (`isEnabled`, `getVariant`), SSE streaming, exponential backoff + jitter, polling fallback, and optional persistence (`localStorage` or JSON file).
 - **Analytics & Retention:** Buffered batch writes (`createMany`) of hashed user keys + aggregated `/stats` endpoints visualized with Recharts, plus scheduled cleanup of aged events and expired `revoked_tokens`.
@@ -28,6 +37,7 @@ flowchart LR
 
   subgraph APIServer["apps/api Runtime"]
     API --> Cache["ConfigCache (In-Memory Map)"]
+    API --> KeyCache["ApiKeyCache (30 s TTL)"]
     API --> Eval["Evaluation Engine (MurmurHash3 + Rules)"]
     API --> Bus["TypedEventBus"]
     Bus --> Cache
@@ -37,6 +47,7 @@ flowchart LR
   end
 
   Cache -->|"Cold load / refresh"| PG[("PostgreSQL 16 (Prisma)")]
+  KeyCache -->|"Miss / expiry"| PG
   API -->|"Management mutations + AuditLog"| PG
   Buffer -->|"createMany"| PG
 ```
@@ -93,8 +104,11 @@ Starts PostgreSQL 16, applies Prisma migrations automatically (`npx prisma migra
 
 ```bash
 cp .env.example .env
+# Set JWT_SECRET in .env (required, 32+ characters). Generate one with: openssl rand -hex 32
 docker compose up --build
 ```
+
+Registration is disabled by default. To create your first account, set `ALLOW_REGISTRATION=true` in `.env` and call `POST /api/v1/auth/register` (see Swagger UI at `/docs`), or run the seed script described below for a ready-made demo user.
 
 Verify API health and interactive API docs:
 
@@ -142,6 +156,7 @@ Copy the client API key printed by `npm run seed:demo` into `apps/demo-app/.env`
 | `RATE_LIMIT_WINDOW_MS`            | No       | `60000`                 | Rate limit window in milliseconds                               |
 | `SSE_HEARTBEAT_MS`                | No       | `20000`                 | Interval between SSE `: ping` keep-alive comments               |
 | `MAX_SSE_CONNECTIONS_PER_KEY`     | No       | `50`                    | Max concurrent `/v1/stream` connections per API key             |
+| `API_KEY_CACHE_TTL_MS`            | No       | `30000`                 | How long verified SDK API keys stay cached (`0` disables)       |
 | `ANALYTICS_SAMPLE_RATE`           | No       | `1`                     | Fraction of evaluations buffered (`0` to `1`)                   |
 | `ANALYTICS_FLUSH_MS`              | No       | `5000`                  | Buffer flush interval in milliseconds                           |
 | `ANALYTICS_RETENTION_DAYS`        | No       | `30`                    | Retention period for `evaluation_events`                        |
@@ -206,6 +221,30 @@ Interactive documentation is served at **`GET /docs`** (OpenAPI JSON at **`GET /
 - **Analytics & Audit Logs (`/api/v1`):** `GET /flags/:flagId/stats?env=&from=&to=`, `GET /audit-logs?flagId=&actor=&from=&to=&page=&pageSize=`
 - **SDK & Streaming (`/v1`, non-admin `X-API-Key`):** `POST /v1/evaluate`, `POST /v1/evaluate/all`, `GET /v1/flags`, `GET /v1/stream` (`X-API-Key` or `?apiKey=`)
 
+## Performance
+
+Measured with [`scripts/bench.mjs`](scripts/bench.mjs) on a laptop: API, PostgreSQL and the load generator on the same machine, a single API instance, 50 concurrent connections for 10 seconds, evaluating one real flag.
+
+| `POST /v1/evaluate` | Before API-key cache | After API-key cache |
+| ------------------- | -------------------- | ------------------- |
+| Throughput          | 524 req/s            | 3,742 req/s         |
+| Mean latency        | 94.95 ms             | 13.35 ms            |
+| p99 latency         | 146.12 ms            | 36.31 ms            |
+
+Flag change to SSE delivery (admin toggle request until a connected client receives `flag-updated`): p50 35 ms, p95 63 ms.
+
+**What the profiling found:** flag configs were already served from memory, but every SDK request still verified its API key with a database lookup plus a `lastUsedAt` update. Caching verified keys removed both from the hot path. Revoking a key, or deleting its environment or project, invalidates the cache immediately, and an epoch counter prevents a slow in-flight lookup from re-inserting a key that was just revoked.
+
+These are single-machine numbers (the load generator competes with the API for CPU), so treat them as relative, not absolute. Reproduce them:
+
+```bash
+# Start the API with a high rate limit, otherwise you will measure 429 responses
+RATE_LIMIT_MAX=1000000 npm run dev:api
+SDK_KEY=<client or server key> FLAG_KEY=<flag key> node scripts/bench.mjs
+```
+
+`node scripts/check.mjs` verifies that Node, Docker, Postgres, the API, the dashboard and your `.env` are set up correctly.
+
 ## Testing
 
 ```bash
@@ -220,7 +259,7 @@ npm run build
 npm run test:coverage -w @ffs/api
 ```
 
-- `@ffs/api` runs unit tests (evaluation, bucketing, operators, analytics buffer), fast in-memory integration tests (auth, projects, API keys, hardening), real PostgreSQL tests (`apps/api/tests/postgres/*.pg.test.ts` running against `ffs_test`), SSE real-HTTP tests, and a full end-to-end test driving the real `@ffs/sdk` client against the HTTP server.
+- `@ffs/api` runs unit tests (evaluation, bucketing, operators, analytics buffer, API key cache), fast in-memory integration tests (auth, projects, API keys, API key cache invalidation, hardening), real PostgreSQL tests (`apps/api/tests/postgres/*.pg.test.ts` running against `ffs_test`), SSE real-HTTP tests, and a full end-to-end test driving the real `@ffs/sdk` client against the HTTP server.
 - `@ffs/dashboard` runs Vitest + Testing Library component/client tests.
 - `@ffs/sdk` runs Vitest tests against a mock HTTP/SSE server.
 
@@ -228,6 +267,7 @@ npm run test:coverage -w @ffs/api
 
 - **PostgreSQL as Single Source of Truth (No Redis Required Yet):** Keeping configuration and analytics inside PostgreSQL avoids running an extra stateful dependency in single-node deployments while keeping cold cache loads fast with one query set.
 - **In-Memory `ConfigCache` + Pure Evaluation Module:** Separating pure evaluation logic (`apps/api/src/evaluation`) from Fastify/Prisma lets `/v1/evaluate*` run purely in memory without touching the DB on warm reads and makes deterministic evaluation trivial to unit test.
+- **Short-TTL API Key Cache with Explicit Invalidation:** Verifying a key on every request cost a database round trip, so verified keys are cached for 30 s. Only successes are cached, revoke and environment/project deletion clear entries immediately, and the TTL bounds staleness if an invalidation is ever missed.
 - **SHA-256 Hashing for API Keys & Analytics User Keys:** Raw API keys are shown once at creation and only SHA-256 hashes + prefixes are stored; analytics events hash `userKey` before writing so PII isn't persisted in `evaluation_events`.
 - **Soft-Archive Flags & Append-Only Audit Logs:** `DELETE /api/v1/flags/:flagId` sets `archived=true` to avoid silently breaking stale SDK evaluations, and `audit_logs` has no cascading foreign keys so historical records survive deleted entities.
 
@@ -235,6 +275,7 @@ npm run test:coverage -w @ffs/api
 
 - **Single-Instance Cache & Event Bus:** `ConfigCache`, `TypedEventBus`, and `SseRegistry` live in API process memory. Running multiple horizontal API replicas requires replacing the in-process `EventEmitter` with Redis Pub/Sub or PostgreSQL `LISTEN/NOTIFY` (see [docs/architecture.md](docs/architecture.md)).
 - **Serverless / Free-Tier Cold Starts & SSE Keep-Alive:** Cloud free tiers (such as Render Free Web Services) spin down idle HTTP containers after inactivity and may drop long-lived TCP/SSE streams during idle timeouts or restarts. Tune `SSE_HEARTBEAT_MS` below proxy idle limits (for example `15000` ms) and keep `@ffs/sdk`'s polling fallback enabled (`pollIntervalMs`) so clients gracefully recover and keep receiving updates when an instance sleeps or recycles.
+- **Revocation Across Instances:** `ApiKeyCache` invalidation is local to the process that handled the revoke. With multiple replicas, other instances honor a revoked key for up to `API_KEY_CACHE_TTL_MS` (30 s) unless invalidation is broadcast (see the Redis Pub/Sub item above).
 - **Process-Local Rate Limiter:** `ApiKeyRateLimiter` uses an in-memory fixed window per API key rather than a distributed store.
 
 ## Roadmap
@@ -311,3 +352,7 @@ You can deploy PostgreSQL, API, Dashboard, and Demo App cleanly to **Render** or
      - **Dashboard:** Dockerfile `apps/dashboard/Dockerfile` (or Nixpacks build `npm ci && npm run build -w @ffs/shared && npm run build -w @ffs/dashboard` serving `apps/dashboard/dist`), with build-time variable `VITE_API_URL=https://<api-domain>`.
      - **Demo App:** Build command `npm ci && npm run build -w @ffs/shared && npm run build -w @ffs/sdk && npm run build -w @ffs/demo-app`, start/serve `apps/demo-app/dist`, with `VITE_API_URL=https://<api-domain>` and `VITE_API_KEY=<client key from seed:demo>`.
    - Run `railway run npm run seed:demo` once against the linked environment to populate demo flags and print the client API key, then update `VITE_API_KEY` on the Demo App and redeploy it.
+
+## License
+
+[MIT](LICENSE)
