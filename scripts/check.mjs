@@ -1,218 +1,241 @@
 #!/usr/bin/env node
-/* global process, console, fetch, performance, TextDecoder, AbortController, setTimeout, clearTimeout */
+/* global process, console, fetch, AbortSignal */
 /**
- * Benchmark for the Feature Flag Service. Zero dependencies (Node 20+).
- *
- *   1. Evaluation throughput and latency: POST /v1/evaluate under load
- *   2. Propagation latency: time from an admin toggle (POST .../toggle)
- *      until a connected SSE client receives the `flag-updated` event
- *
- * Usage:
- *   SDK_KEY=ffs_cli_... FLAG_KEY=new-banner node scripts/bench.mjs
- *
- * Environment variables:
- *   API_URL         default http://localhost:3000
- *   SDK_KEY         (required) a "client" or "server" API key
- *   FLAG_KEY        (required) key of an existing flag in that key's environment
- *   ADMIN_EMAIL     default demo@featureflags.local   (propagation test)
- *   ADMIN_PASSWORD  default DemoPassword123!          (propagation test)
- *   DURATION_S      default 10    load test length in seconds
- *   CONCURRENCY     default 50    parallel in-flight requests
- *   SSE_RUNS        default 20    toggles to measure (rounded up to an even number)
- *   SKIP            set to "load" or "sse" to skip that part
- *
- * IMPORTANT: start the API with a high rate limit, otherwise you will just
- * measure 429 responses (default is 100 requests/minute per key):
- *   RATE_LIMIT_MAX=1000000 npm run dev:api
+ * Checks that everything the Feature Flag Service needs is set up and running.
+ * Run from the repo root:  node scripts/check.mjs
+ * Zero dependencies (Node 20+). Works on Windows, macOS and Linux.
  */
+import { execSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import net from 'node:net';
 
-const API_URL = (process.env.API_URL ?? 'http://localhost:3000').replace(/\/$/, '');
-const SDK_KEY = process.env.SDK_KEY;
-const FLAG_KEY = process.env.FLAG_KEY;
-const ADMIN_EMAIL = process.env.ADMIN_EMAIL ?? 'demo@featureflags.local';
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD ?? 'DemoPassword123!';
-const DURATION_S = Number(process.env.DURATION_S ?? 10);
-const CONCURRENCY = Number(process.env.CONCURRENCY ?? 50);
-const SSE_RUNS = Math.ceil(Number(process.env.SSE_RUNS ?? 20) / 2) * 2;
-const SKIP = process.env.SKIP ?? '';
+const API_URL = process.env.API_URL ?? 'http://localhost:3000';
+const results = [];
 
-if (!SDK_KEY || !FLAG_KEY) {
-  console.error('SDK_KEY and FLAG_KEY are required. See the header of scripts/bench.mjs.');
-  process.exit(1);
+function record(ok, name, detail, fix) {
+  results.push({ ok, name, detail, fix });
 }
 
-function percentile(sortedAsc, p) {
-  if (sortedAsc.length === 0) return NaN;
-  const idx = Math.min(sortedAsc.length - 1, Math.ceil((p / 100) * sortedAsc.length) - 1);
-  return sortedAsc[Math.max(0, idx)];
-}
-
-function summarize(latenciesMs) {
-  const s = [...latenciesMs].sort((a, b) => a - b);
-  const mean = s.reduce((a, b) => a + b, 0) / (s.length || 1);
-  return {
-    count: s.length,
-    mean: mean,
-    p50: percentile(s, 50),
-    p95: percentile(s, 95),
-    p99: percentile(s, 99),
-    max: s[s.length - 1],
-  };
-}
-
-const fmt = (n) => (Number.isFinite(n) ? n.toFixed(2) : 'n/a');
-
-async function loadTest() {
-  console.log(`\n== Evaluation load test: ${CONCURRENCY} connections for ${DURATION_S}s ==`);
-
-  const body = JSON.stringify({
-    flagKey: FLAG_KEY,
-    user: { key: 'bench-user', attributes: { plan: 'pro', country: 'IN' } },
-    defaultValue: false,
-  });
-  const headers = { 'content-type': 'application/json', 'x-api-key': SDK_KEY };
-
-  // Warm up the config cache and fail fast on a bad key or flag.
-  const warm = await fetch(`${API_URL}/v1/evaluate`, { method: 'POST', headers, body });
-  if (!warm.ok) {
-    throw new Error(`Warm-up request failed: HTTP ${warm.status} ${await warm.text()}`);
-  }
-  await warm.arrayBuffer();
-
-  const latencies = [];
-  const statuses = new Map();
-  const deadline = performance.now() + DURATION_S * 1000;
-  const started = performance.now();
-
-  async function worker() {
-    while (performance.now() < deadline) {
-      const t0 = performance.now();
-      try {
-        const res = await fetch(`${API_URL}/v1/evaluate`, { method: 'POST', headers, body });
-        await res.arrayBuffer();
-        statuses.set(res.status, (statuses.get(res.status) ?? 0) + 1);
-        if (res.ok) latencies.push(performance.now() - t0);
-      } catch {
-        statuses.set('network-error', (statuses.get('network-error') ?? 0) + 1);
-      }
-    }
-  }
-
-  await Promise.all(Array.from({ length: CONCURRENCY }, worker));
-  const elapsedS = (performance.now() - started) / 1000;
-
-  const total = [...statuses.values()].reduce((a, b) => a + b, 0);
-  const ok = statuses.get(200) ?? 0;
-  const result = summarize(latencies);
-  const rps = ok / elapsedS;
-
-  console.log(`Requests: ${total} total, ${ok} OK in ${elapsedS.toFixed(1)}s`);
-  console.log(`Status codes: ${JSON.stringify(Object.fromEntries(statuses))}`);
-  if (statuses.get(429)) {
-    console.warn('WARNING: got 429s. Restart the API with RATE_LIMIT_MAX=1000000 and re-run.');
-  }
-  console.log(`Throughput: ${rps.toFixed(0)} req/s`);
-  console.log(
-    `Latency ms: mean ${fmt(result.mean)}  p50 ${fmt(result.p50)}  p95 ${fmt(result.p95)}  p99 ${fmt(result.p99)}  max ${fmt(result.max)}`,
-  );
-  return { rps, ...result };
-}
-
-async function readSse(response, onEvent) {
-  const decoder = new TextDecoder();
-  let buffer = '';
-  for await (const chunk of response.body) {
-    buffer += decoder.decode(chunk, { stream: true });
-    let idx;
-    while ((idx = buffer.indexOf('\n\n')) !== -1) {
-      const block = buffer.slice(0, idx);
-      buffer = buffer.slice(idx + 2);
-      const eventLine = block.split('\n').find((l) => l.startsWith('event:'));
-      if (eventLine) onEvent(eventLine.slice(6).trim());
-    }
+function run(cmd) {
+  try {
+    return execSync(cmd, { stdio: ['ignore', 'pipe', 'ignore'], timeout: 15000 })
+      .toString()
+      .trim();
+  } catch {
+    return null;
   }
 }
 
-async function propagationTest() {
-  console.log(`\n== SSE propagation test: ${SSE_RUNS} toggles ==`);
-
-  const flagsRes = await fetch(`${API_URL}/v1/flags`, { headers: { 'x-api-key': SDK_KEY } });
-  if (!flagsRes.ok) throw new Error(`GET /v1/flags failed: HTTP ${flagsRes.status}`);
-  const { environmentId, flags } = await flagsRes.json();
-  const flag = flags.find((f) => f.key === FLAG_KEY);
-  if (!flag) throw new Error(`Flag "${FLAG_KEY}" not found in this API key's environment`);
-
-  const loginRes = await fetch(`${API_URL}/api/v1/auth/login`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ email: ADMIN_EMAIL, password: ADMIN_PASSWORD }),
-  });
-  if (!loginRes.ok) throw new Error(`Login failed: HTTP ${loginRes.status}`);
-  const { accessToken } = await loginRes.json();
-
-  const abort = new AbortController();
-  const streamRes = await fetch(`${API_URL}/v1/stream`, {
-    headers: { 'x-api-key': SDK_KEY, accept: 'text/event-stream' },
-    signal: abort.signal,
-  });
-  if (!streamRes.ok) throw new Error(`GET /v1/stream failed: HTTP ${streamRes.status}`);
-
-  let waiter = null;
-  readSse(streamRes, (name) => {
-    if (name === 'flag-updated' && waiter) {
-      const resolve = waiter;
-      waiter = null;
-      resolve(performance.now());
-    }
-  }).catch(() => undefined);
-
-  await new Promise((r) => setTimeout(r, 300)); // let the stream register
-
-  const toggleUrl = `${API_URL}/api/v1/flags/${flag.flagId}/environments/${environmentId}/toggle`;
-  const latencies = [];
-
-  for (let i = 0; i < SSE_RUNS; i++) {
-    let timer;
-    const received = new Promise((resolve, reject) => {
-      waiter = resolve;
-      timer = setTimeout(() => reject(new Error('timed out waiting for flag-updated')), 5000);
+function portOpen(port, host = '127.0.0.1') {
+  return new Promise((resolve) => {
+    const socket = net.connect({ port, host, timeout: 1500 });
+    socket.once('connect', () => {
+      socket.destroy();
+      resolve(true);
     });
-    const t0 = performance.now();
-    const res = await fetch(toggleUrl, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${accessToken}` },
-      body: '{}',
+    socket.once('error', () => resolve(false));
+    socket.once('timeout', () => {
+      socket.destroy();
+      resolve(false);
     });
-    if (!res.ok) throw new Error(`Toggle failed: HTTP ${res.status}`);
-    await res.arrayBuffer();
-    const receivedAt = await received;
-    clearTimeout(timer);
-    latencies.push(receivedAt - t0);
-    await new Promise((r) => setTimeout(r, 50));
+  });
+}
+
+async function http(url) {
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(3000) });
+    return { status: res.status, text: await res.text() };
+  } catch {
+    return null;
   }
-
-  abort.abort();
-  const result = summarize(latencies);
-  console.log(
-    `Toggle request sent -> SSE event received (ms): mean ${fmt(result.mean)}  p50 ${fmt(result.p50)}  p95 ${fmt(result.p95)}  max ${fmt(result.max)}`,
-  );
-  console.log('(The flag is toggled an even number of times, so it ends in its original state.)');
-  return result;
 }
 
-const summary = {};
-if (SKIP !== 'load') summary.load = await loadTest();
-if (SKIP !== 'sse') summary.sse = await propagationTest();
+function parseEnv(path) {
+  const out = {};
+  for (const line of readFileSync(path, 'utf8').split(/\r?\n/)) {
+    const m = line.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/);
+    if (m) out[m[1]] = m[2].replace(/^['"]|['"]$/g, '');
+  }
+  return out;
+}
 
-console.log('\n== Summary (paste into your README) ==');
-if (summary.load) {
-  console.log(
-    `- /v1/evaluate: ~${summary.load.rps.toFixed(0)} req/s, p99 ${fmt(summary.load.p99)} ms (${CONCURRENCY} connections, single API instance)`,
+// --- Tooling -----------------------------------------------------------
+const nodeMajor = Number(process.versions.node.split('.')[0]);
+record(
+  nodeMajor >= 20,
+  'Node.js >= 20',
+  `found v${process.versions.node}`,
+  'Install Node 20 or newer from nodejs.org',
+);
+
+const npmVersion = run('npm --version');
+record(
+  Boolean(npmVersion) && Number(npmVersion.split('.')[0]) >= 10,
+  'npm >= 10',
+  npmVersion ? `found ${npmVersion}` : 'not found',
+  'Update npm: npm install -g npm@latest',
+);
+
+const dockerVersion = run('docker --version');
+record(
+  Boolean(dockerVersion),
+  'Docker installed',
+  dockerVersion ?? 'not found',
+  'Install Docker Desktop and start it',
+);
+
+if (dockerVersion) {
+  const daemon = run('docker info --format "{{.ServerVersion}}"');
+  record(
+    Boolean(daemon),
+    'Docker daemon running',
+    daemon ? `server ${daemon}` : 'cannot connect',
+    'Open Docker Desktop and wait until it says "running"',
   );
 }
-if (summary.sse) {
-  console.log(
-    `- Flag change to SSE delivery: p50 ${fmt(summary.sse.p50)} ms, p95 ${fmt(summary.sse.p95)} ms (includes the admin toggle request)`,
+
+// --- Project setup -----------------------------------------------------
+record(
+  existsSync('package.json') && existsSync('apps/api'),
+  'Running from repo root',
+  process.cwd(),
+  'cd into the feature-flag-service folder first',
+);
+
+record(
+  existsSync('node_modules'),
+  'Dependencies installed',
+  existsSync('node_modules') ? 'node_modules present' : 'node_modules missing',
+  'Run: npm install',
+);
+
+record(
+  existsSync('packages/shared/dist') && existsSync('packages/sdk/dist'),
+  'Shared packages built',
+  existsSync('packages/sdk/dist') ? 'dist folders present' : 'dist missing',
+  'Run: npm run build -w @ffs/shared && npm run build -w @ffs/sdk',
+);
+
+record(
+  existsSync('node_modules/.prisma/client/schema.prisma'),
+  'Prisma client generated',
+  existsSync('node_modules/.prisma/client/schema.prisma')
+    ? 'generated'
+    : 'not generated (placeholder only)',
+  'Run: npm run prisma:generate -w @ffs/api',
+);
+
+// --- .env ----------------------------------------------------------------
+if (!existsSync('.env')) {
+  record(false, '.env file', 'missing', 'Run: cp .env.example .env  (then set JWT_SECRET)');
+} else {
+  const env = parseEnv('.env');
+  record(true, '.env file', 'found');
+
+  const secret = env.JWT_SECRET ?? '';
+  record(
+    secret.length >= 32,
+    'JWT_SECRET set (32+ chars)',
+    secret ? `${secret.length} characters` : 'missing',
+    'Set JWT_SECRET in .env. Generate one with: openssl rand -hex 32',
+  );
+
+  record(
+    Boolean(env.DATABASE_URL),
+    'DATABASE_URL set',
+    env.DATABASE_URL ? 'set' : 'missing',
+    'Set DATABASE_URL in .env (see .env.example)',
+  );
+
+  const cors = env.CORS_ORIGIN ?? 'http://localhost:5173';
+  const hasDemo = cors === '*' || cors.includes('5174');
+  record(
+    hasDemo,
+    'CORS_ORIGIN allows demo app (port 5174)',
+    cors,
+    'Set CORS_ORIGIN=http://localhost:5173,http://localhost:5174 in .env, then restart the API',
   );
 }
-process.exit(0);
+
+// --- Services ------------------------------------------------------------
+const pg = await portOpen(5433);
+record(
+  pg,
+  'PostgreSQL reachable on localhost:5433',
+  pg ? 'port open' : 'nothing listening',
+  'Run: docker compose up -d db',
+);
+
+const health = await http(`${API_URL}/health`);
+let healthOk = false;
+let healthDetail = 'no response';
+if (health) {
+  try {
+    const body = JSON.parse(health.text);
+    healthOk = health.status === 200 && body.status === 'ok';
+    healthDetail = `HTTP ${health.status}, status=${body.status}, database=${body.database}`;
+  } catch {
+    healthDetail = `HTTP ${health.status}, unexpected body`;
+  }
+}
+record(
+  healthOk,
+  `API healthy at ${API_URL}/health`,
+  healthDetail,
+  'Start it: npm run dev:api  (or docker compose up --build). If database=down, check Postgres and DATABASE_URL',
+);
+
+if (health) {
+  const docs = await http(`${API_URL}/docs/json`);
+  record(
+    docs?.status === 200,
+    'OpenAPI docs served at /docs',
+    docs ? `HTTP ${docs.status}` : 'no response',
+    'Only matters if your build includes Swagger; ignore if you removed it',
+  );
+}
+
+const dash = await http('http://localhost:5173');
+record(
+  dash?.status === 200,
+  'Dashboard at http://localhost:5173',
+  dash ? `HTTP ${dash.status}` : 'no response',
+  'Start it: npm run dev:dashboard',
+);
+
+const demo = await http('http://localhost:5174');
+record(
+  demo?.status === 200,
+  'Demo app at http://localhost:5174 (optional)',
+  demo ? `HTTP ${demo.status}` : 'no response',
+  'Start it: npm run dev:demo (needs VITE_API_KEY in apps/demo-app/.env)',
+);
+
+if (existsSync('apps/demo-app/.env')) {
+  const demoEnv = parseEnv('apps/demo-app/.env');
+  record(
+    Boolean(demoEnv.VITE_API_KEY),
+    'apps/demo-app/.env has VITE_API_KEY',
+    demoEnv.VITE_API_KEY ? 'set' : 'empty',
+    'Run: npm run seed:demo, then paste the printed client key into apps/demo-app/.env',
+  );
+} else {
+  record(
+    false,
+    'apps/demo-app/.env exists',
+    'missing',
+    'Run: cp apps/demo-app/.env.example apps/demo-app/.env and add the key from seed:demo',
+  );
+}
+
+// --- Report ---------------------------------------------------------------
+console.log('\nFeature Flag Service environment check\n');
+for (const r of results) {
+  console.log(`${r.ok ? '  PASS' : '  FAIL'}  ${r.name}${r.detail ? `  (${r.detail})` : ''}`);
+  if (!r.ok && r.fix) console.log(`        -> ${r.fix}`);
+}
+const failed = results.filter((r) => !r.ok).length;
+console.log(
+  `\n${results.length - failed}/${results.length} checks passed.${failed ? ' Fix the FAIL items above, top to bottom.' : ' All good.'}\n`,
+);
+process.exit(failed ? 1 : 0);
